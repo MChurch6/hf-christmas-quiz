@@ -21,6 +21,81 @@ const narratorId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Date.
 const ownerTtl=15000;
 const narrationStorage=role==='host'&&(()=>{try{localStorage.setItem(narrationOwnerKey+'-probe','1');localStorage.removeItem(narrationOwnerKey+'-probe');return true}catch{return false}})();
 let readAloud=getStored(narrationKey)?.enabled!==false, selectedVoice=getStored(narrationKey)?.voice==='standard'?'standard':'santa', lastNarratedQuestion='', speechGeneration=0, activeSpeech=null, activeAudio=null, releasePlayback=null;
+const festiveKey='hf-live-festive-sound-v1';
+const festive=role==='host'?window.HF_FESTIVE_AUDIO:null;
+let musicEnabled=getStored(festiveKey)?.music!==false,revealEnabled=getStored(festiveKey)?.reveal!==false;
+let musicAudio=null,musicFade=null,narrating=false,revealAudio=null,revealGeneration=0,introFinish=null;
+const musicLevel=0.55;
+function updateMusicVolume(){
+ if(!musicAudio)return;
+ clearInterval(musicFade);musicFade=null;
+ const a=musicAudio,target=narrating||revealAudio?0:musicLevel,from=a.volume;
+ if(Math.abs(from-target)<0.005){a.volume=target;return}
+ const started=Date.now(),duration=target<from?190:850;
+ musicFade=setInterval(()=>{
+  if(musicAudio!==a)return;
+  const f=Math.min(1,(Date.now()-started)/duration);
+  a.volume=from+(target-from)*f;
+  if(f===1){clearInterval(musicFade);musicFade=null}
+ },25);
+}
+function setNarrating(value){narrating=value;updateMusicVolume()}
+function silenceAudio(a){if(!a)return;try{a.pause();a.removeAttribute('src');a.load()}catch{}}
+function stopMusic(){
+ clearInterval(musicFade);musicFade=null;
+ const a=musicAudio;musicAudio=null;silenceAudio(a);
+}
+function startMusic(){
+ if(!festive?.music||!musicEnabled||!state||!ownsNarration()||musicAudio)return;
+ const a=new Audio(festive.music);musicAudio=a;a.loop=true;a.volume=0;
+ a.play().then(()=>{if(musicAudio===a)updateMusicVolume()}).catch(()=>{if(musicAudio===a)stopMusic()});
+}
+function stopReveal(){
+ revealGeneration++;
+ const a=revealAudio;revealAudio=null;
+ if(a){a.onended=null;a.onerror=null;silenceAudio(a)}
+ updateMusicVolume();
+}
+function playReveal(){
+ if(!festive?.reveal||!revealEnabled||!ownsNarration())return;
+ stopReveal();
+ const generation=revealGeneration,a=new Audio(festive.reveal);revealAudio=a;a.volume=0.95;
+ const finish=()=>{if(generation===revealGeneration)stopReveal()};
+ a.onended=finish;a.onerror=finish;
+ updateMusicVolume();
+ const start=()=>{if(generation!==revealGeneration||!ownsNarration()){if(generation===revealGeneration)stopReveal();return}a.play().catch(finish)};
+ if(musicAudio&&musicAudio.volume>0.005)setTimeout(start,210);else start();
+}
+function playSantaIntro(generation){
+ if(!festive?.intro||!narrationCurrent(generation))return Promise.resolve();
+ return new Promise(resolve=>{
+  const a=new Audio(festive.intro);activeAudio=a;
+  const finish=()=>{if(activeAudio===a)activeAudio=null;if(introFinish===finish)introFinish=null;a.onended=null;a.onerror=null;resolve()};
+  introFinish=finish;a.onended=finish;a.onerror=finish;
+  a.play().catch(finish);
+ });
+}
+function festiveControls(){
+ if(!festive||typeof Audio!=='function')return '';
+ return '<button id="toggle-music" class="utility" aria-pressed="'+musicEnabled+'" title="Christmas music fades out during narration and answer sounds">'+(musicEnabled?'♫ Music: On':'♫ Music: Off')+'</button><button id="toggle-reveal" class="utility" aria-pressed="'+revealEnabled+'" title="Play a Christmas bell flourish when you reveal answers">'+(revealEnabled?'🔔 Reveal: On':'🔕 Reveal: Off')+'</button>';
+}
+function updateFestiveControls(){
+ const music=$('toggle-music'),reveal=$('toggle-reveal');
+ if(music){music.textContent=musicEnabled?'♫ Music: On':'♫ Music: Off';music.setAttribute('aria-pressed',String(musicEnabled))}
+ if(reveal){reveal.textContent=revealEnabled?'🔔 Reveal: On':'🔕 Reveal: Off';reveal.setAttribute('aria-pressed',String(revealEnabled))}
+}
+function wireFestiveControls(){
+ const music=$('toggle-music'),reveal=$('toggle-reveal');
+ if(music)music.onclick=()=>{
+  musicEnabled=!musicEnabled;setStored(festiveKey,{music:musicEnabled,reveal:revealEnabled});
+  if(musicEnabled&&claimNarration(true))startMusic();else stopMusic();
+  updateFestiveControls();
+ };
+ if(reveal)reveal.onclick=()=>{
+  revealEnabled=!revealEnabled;setStored(festiveKey,{music:musicEnabled,reveal:revealEnabled});
+  if(!revealEnabled)stopReveal();updateFestiveControls();
+ };
+}
 function ownsNarration(){return !document.hidden&&(!narrationStorage||getStored(narrationOwnerKey)?.id===narratorId)}
 function claimNarration(manual=false){
  if(!canNarrate||document.hidden)return false;
@@ -32,20 +107,20 @@ function claimNarration(manual=false){
 }
 function finishNarration(generation){
  if(generation!==speechGeneration)return;
- activeSpeech=null;activeAudio=null;
+ activeSpeech=null;activeAudio=null;setNarrating(false);
  const release=releasePlayback;releasePlayback=null;release?.();
 }
 function stopNarration(){
  speechGeneration++;
  const utterance=activeSpeech;activeSpeech=null;
- if(utterance){utterance.onend=null;utterance.onerror=null}
- try{speech?.cancel()}catch{}
+ if(utterance){utterance.onend=null;utterance.onerror=null;try{speech?.cancel()}catch{}}
  const audio=activeAudio;activeAudio=null;
- if(audio){audio.onended=null;audio.onerror=null;try{audio.pause();audio.removeAttribute('src');audio.load()}catch{}}
+ if(audio){audio.onended=null;audio.onerror=null;silenceAudio(audio)}
+ const finishIntro=introFinish;introFinish=null;finishIntro?.();setNarrating(false);
  const release=releasePlayback;releasePlayback=null;release?.();
 }
 function releaseNarrationOwner(){
- stopNarration();
+ stopMusic();stopReveal();stopNarration();
  if(narrationStorage&&getStored(narrationOwnerKey)?.id===narratorId)setStored(narrationOwnerKey,null);
 }
 function narrationCurrent(generation){return generation===speechGeneration&&ownsNarration()}
@@ -68,6 +143,7 @@ async function recordedVoice(index,generation,voice){
   if(!narrationCurrent(generation)){finishNarration(generation);return}
   // Never silently substitute the previous voice if the chosen recording fails.
   if(data.voice!==voice)throw new Error('Wrong narration voice');
+  if(voice==='santa'&&index>=0){await playSantaIntro(generation);if(!narrationCurrent(generation)){finishNarration(generation);return}}
   const a=new Audio('data:audio/mpeg;base64,'+data.audio);activeAudio=a;
   a.onended=()=>finishNarration(generation);
   a.onerror=()=>{if(narrationCurrent(generation)){stopNarration();toast('Voice playback could not start. Use Read again or check your device audio settings.')}};
@@ -77,7 +153,7 @@ async function recordedVoice(index,generation,voice){
 }
 function speakHost(text,manual=false){
  if(!canNarrate||!text||!claimNarration(manual))return;
- stopNarration();
+ stopReveal();stopNarration();setNarrating(true);
  const generation=speechGeneration,index=state?.phase==='question'?state.index:-1,voiceChoice=selectedVoice;
  const launch=()=>{
   if(!narrationCurrent(generation)){finishNarration(generation);return}
@@ -113,19 +189,23 @@ function speakHost(text,manual=false){
  if(navigator.locks?.request){
   navigator.locks.request('hf-quiz-exclusive-narration',async()=>{
    if(!narrationCurrent(generation))return;
-   await new Promise(resolve=>{releasePlayback=resolve;launch()});
+   await new Promise(resolve=>{releasePlayback=resolve;if(musicAudio&&musicAudio.volume>0.005)setTimeout(launch,210);else launch()});
   }).catch(()=>{if(narrationCurrent(generation)){stopNarration();toast('Voice playback could not start. Use Read again.')}});
- }else launch();
+ }else if(musicAudio&&musicAudio.volume>0.005)setTimeout(launch,210);else launch();
 }
 function syncNarration(s){
  if(role!=='host'||!canNarrate)return;
+ const key=s.code+':'+s.index;
  if(s.phase!=='question'){
-  if(lastNarratedQuestion){lastNarratedQuestion='';stopNarration()}
+  if(lastNarratedQuestion){
+   const revealed=s.phase==='review'&&lastNarratedQuestion===key;
+   lastNarratedQuestion='';stopNarration();
+   if(revealed)playReveal();
+  }
   return;
  }
- const key=s.code+':'+s.index;
  if(lastNarratedQuestion===key)return;
- lastNarratedQuestion=key;
+ stopReveal();lastNarratedQuestion=key;
  if(readAloud&&!s.closed)speakHost(narrationText(s));
 }
 function voiceControls(s){
@@ -183,12 +263,12 @@ function renderHome(){
  };
 }
 function qrPanel(){return '<div class="qr-panel"><h3>Scan with your phone camera</h3><div class="qr">'+qrMarkup(joinUrl())+'</div><div class="join-address">'+esc(new URL(base).host+new URL(base).pathname)+'</div></div>'}
-function hostToolbar(s){return '<div class="host-toolbar"><div class="actions"><span class="room-tag">Room <b>'+esc(code)+'</b></span><span class="live-pill">Live session</span></div><div class="actions">'+voiceControls(s)+'<button class="utility" id="copy-join">Copy join link</button><a class="utility" target="_blank" rel="noopener" href="'+esc(displayUrl())+'">Open projector</a><button class="utility" id="new-room">New room</button></div></div>'}
+function hostToolbar(s){return '<div class="host-toolbar"><div class="actions"><span class="room-tag">Room <b>'+esc(code)+'</b></span><span class="live-pill">Live session</span></div><div class="actions">'+voiceControls(s)+festiveControls()+'<button class="utility" id="copy-join">Copy join link</button><a class="utility" target="_blank" rel="noopener" href="'+esc(displayUrl())+'">Open projector</a><button class="utility" id="new-room">New room</button></div></div>'}
 function headerProgress(s){return '<div class="host-progress"><div class="status-wrap"><div class="progress-label"><strong>'+esc(s.rounds[s.question.r].short)+' · Round '+(s.question.r+1)+' of '+s.rounds.length+'</strong><span>Question '+(s.index+1)+' / '+s.total+'</span></div><div class="progress" aria-hidden="true">'+Array.from({length:s.total},(_,i)=>'<span class="'+(i<s.index?'done':i===s.index?'current':'')+'"></span>').join('')+'</div></div>'+(s.phase==='question'?'<div class="timer-chip" id="question-timer" aria-label="Time left"></div>':'')+'</div>'}
 function currentStage(s,display=false){
  const q=s.question,r=s.rounds[q.r],review=s.phase==='review';
  const context='<div class="round-label"><span aria-hidden="true">'+r.icon+'</span><span>Round '+(q.r+1)+' of '+s.rounds.length+'</span><span class="sep">·</span>'+esc(r.name)+'</div><div class="question-no">'+(review?'Answer to question ':'Question ')+(s.index+1)+' of '+s.total+'</div>';
- const text=review?'<div class="answer-badge">✓ Correct answer · 1 point</div><p class="answer-question">'+esc(q.mix?q.q+' '+q.mix:q.q)+'</p><h1 class="answer-title">'+esc(s.answer.text)+'</h1>'+(s.answer.why?'<p class="explanation">'+esc(s.answer.why)+'</p>':'')+answerSources(s.answer):'<h1 class="question">'+esc(q.q)+'</h1>'+(q.mix?'<div class="anagram">'+esc(q.mix)+'</div><p class="hint">Title word lengths: '+esc(q.hint)+'</p>':'')+'<p class="paper-prompt">'+(s.closed?'⌛ Time is up. Answers are closed.':'📱 Type and submit your answer on your phone')+'</p>';
+ const text=review?'<div class="answer-badge">✓ Correct answer · 1 point</div><div class="festive-reveal" style="color:#ffe59b;font-weight:800;font-size:clamp(1.15rem,2.3vw,1.8rem);margin:0.45em 0">🎄 Merry Christmas! 🎄</div><p class="answer-question">'+esc(q.mix?q.q+' '+q.mix:q.q)+'</p><h1 class="answer-title">'+esc(s.answer.text)+'</h1>'+(s.answer.why?'<p class="explanation">'+esc(s.answer.why)+'</p>':'')+answerSources(s.answer):'<h1 class="question">'+esc(q.q)+'</h1>'+(q.mix?'<div class="anagram">'+esc(q.mix)+'</div><p class="hint">Title word lengths: '+esc(q.hint)+'</p>':'')+'<p class="paper-prompt">'+(s.closed?'⌛ Time is up. Answers are closed.':'📱 Type and submit your answer on your phone')+'</p>';
  return headerProgress(s)+'<section class="stage live-stage '+(q.img?'photo-stage':'')+'" style="--accent:'+r.color+'"><div class="question-content">'+context+text+'</div>'+(q.img?'<figure class="photo-frame"><img alt="'+(review?esc(s.answer.text):'Celebrity photograph for question '+(s.index+1))+'" src="'+esc(q.img)+'"></figure>':'')+'</section>';
 }
 function answerSources(a){const c=a.credit;return a.source||c?'<div class="source">'+(a.source?'<a href="'+esc(a.source)+'" target="_blank" rel="noopener noreferrer">'+esc(a.sourceTitle)+'</a>':'')+(c?(a.source?' · ':'')+'Photo: <a href="'+esc(c.page)+'" target="_blank" rel="noopener noreferrer">'+esc(c.artist)+'</a> · <a href="'+esc(c.url)+'" target="_blank" rel="noopener noreferrer">'+esc(c.license)+'</a>':'')+'</div>':''}
@@ -209,7 +289,7 @@ function renderHost(s){
  else{body+=leaderboard(s);if(s.phase==='leaderboard'){action='Start next round';hint='Give everyone a breather, then continue.'}else hint='Your quiz is complete. Thanks for playing!'}
  body+='<div class="live-controls"><span class="hint">'+hint+'</span>'+(action?'<button class="primary" id="host-next">'+action+'</button>':'<button class="primary" id="host-complete">Create another room</button>')+'</div>';
  app.innerHTML=body;
- wireVoiceControls(s);
+ wireVoiceControls(s);wireFestiveControls();
  $('copy-join').onclick=copyJoin;
  $('new-room').onclick=()=>{if(confirm('Leave this host room and create a new one? Players will not move to the new room automatically.')){setStored(hostKey,null);resetRoom();history.replaceState(null,'',base+'?role=host');renderHome()}};
  $('host-next')&&($('host-next').onclick=()=>actionHost(s.phase==='lobby'?'start':s.phase==='question'?'close':'advance'));
@@ -291,8 +371,14 @@ document.addEventListener('visibilitychange',()=>{
 });
 if(role==='host'){
  window.addEventListener('pagehide',releaseNarrationOwner);
+ // A host gesture unlocks music for browsers that require interaction. No music on phones or the projector.
+ document.addEventListener('click',e=>{
+  if(!state||document.hidden)return;
+  if(claimNarration(true)&&!e.target?.closest?.('#toggle-music'))startMusic();
+ },true);
  window.addEventListener('storage',e=>{
-  if(e.key===narrationOwnerKey&&getStored(narrationOwnerKey)?.id!==narratorId)stopNarration();
+  if(e.key===narrationOwnerKey&&getStored(narrationOwnerKey)?.id!==narratorId){stopMusic();stopReveal();stopNarration()}
+  if(e.key===festiveKey){const saved=getStored(festiveKey);musicEnabled=saved?.music!==false;revealEnabled=saved?.reveal!==false;if(!musicEnabled)stopMusic();if(!revealEnabled)stopReveal();updateFestiveControls()}
   if(e.key===narrationKey){
    const settings=getStored(narrationKey);
    const nextVoice=settings?.voice==='standard'?'standard':'santa',nextEnabled=settings?.enabled!==false;
