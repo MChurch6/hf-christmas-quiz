@@ -24,7 +24,7 @@ let readAloud=getStored(narrationKey)?.enabled!==false, selectedVoice=getStored(
 const festiveKey='hf-live-festive-sound-v1';
 const festive=role==='host'?window.HF_FESTIVE_AUDIO:null;
 let musicEnabled=getStored(festiveKey)?.music!==false,revealEnabled=getStored(festiveKey)?.reveal!==false;
-let musicAudio=null,musicFade=null,narrating=false,revealAudio=null,revealGeneration=0,introFinish=null;
+let musicAudio=null,musicFade=null,narrating=false,revealAudio=null,revealGeneration=0;
 const musicLevel=0.55;
 function updateMusicVolume(){
  if(!musicAudio)return;
@@ -65,15 +65,6 @@ function playReveal(){
  updateMusicVolume();
  const start=()=>{if(generation!==revealGeneration||!ownsNarration()){if(generation===revealGeneration)stopReveal();return}a.play().catch(finish)};
  if(musicAudio&&musicAudio.volume>0.005)setTimeout(start,210);else start();
-}
-function playSantaIntro(generation){
- if(!festive?.intro||!narrationCurrent(generation))return Promise.resolve();
- return new Promise(resolve=>{
-  const a=new Audio(festive.intro);activeAudio=a;
-  const finish=()=>{if(activeAudio===a)activeAudio=null;if(introFinish===finish)introFinish=null;a.onended=null;a.onerror=null;resolve()};
-  introFinish=finish;a.onended=finish;a.onerror=finish;
-  a.play().catch(finish);
- });
 }
 function festiveControls(){
  if(!festive||typeof Audio!=='function')return '';
@@ -116,7 +107,7 @@ function stopNarration(){
  if(utterance){utterance.onend=null;utterance.onerror=null;try{speech?.cancel()}catch{}}
  const audio=activeAudio;activeAudio=null;
  if(audio){audio.onended=null;audio.onerror=null;silenceAudio(audio)}
- const finishIntro=introFinish;introFinish=null;finishIntro?.();setNarrating(false);
+ setNarrating(false);
  const release=releasePlayback;releasePlayback=null;release?.();
 }
 function releaseNarrationOwner(){
@@ -143,7 +134,6 @@ async function recordedVoice(index,generation,voice){
   if(!narrationCurrent(generation)){finishNarration(generation);return}
   // Never silently substitute the previous voice if the chosen recording fails.
   if(data.voice!==voice)throw new Error('Wrong narration voice');
-  if(voice==='santa'&&index>=0){await playSantaIntro(generation);if(!narrationCurrent(generation)){finishNarration(generation);return}}
   const a=new Audio('data:audio/mpeg;base64,'+data.audio);activeAudio=a;
   a.onended=()=>finishNarration(generation);
   a.onerror=()=>{if(narrationCurrent(generation)){stopNarration();toast('Voice playback could not start. Use Read again or check your device audio settings.')}};
