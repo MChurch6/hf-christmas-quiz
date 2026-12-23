@@ -123,7 +123,6 @@ function narrationText(s){
   // Read each scrambled letter, preserving the groups shown on screen.
   const groups=q.mix.trim().split(/\s+/).map(group=>Array.from(group).join(', '));
   text+=' The letters are: '+groups.join('. Next group: ')+'.';
-  if(q.hint)text+=' Title word lengths: '+q.hint+'.';
  }
  return text;
 }
@@ -258,7 +257,7 @@ function headerProgress(s){return '<div class="host-progress"><div class="status
 function currentStage(s,display=false){
  const q=s.question,r=s.rounds[q.r],review=s.phase==='review';
  const context='<div class="round-label"><span aria-hidden="true">'+r.icon+'</span><span>Round '+(q.r+1)+' of '+s.rounds.length+'</span><span class="sep">·</span>'+esc(r.name)+'</div><div class="question-no">'+(review?'Answer to question ':'Question ')+(s.index+1)+' of '+s.total+'</div>';
- const text=review?'<div class="answer-badge">✓ Correct answer · 1 point</div><div class="festive-reveal" style="color:#ffe59b;font-weight:800;font-size:clamp(1.15rem,2.3vw,1.8rem);margin:0.45em 0">🎄 Merry Christmas! 🎄</div><p class="answer-question">'+esc(q.mix?q.q+' '+q.mix:q.q)+'</p><h1 class="answer-title">'+esc(s.answer.text)+'</h1>'+(s.answer.why?'<p class="explanation">'+esc(s.answer.why)+'</p>':'')+answerSources(s.answer):'<h1 class="question">'+esc(q.q)+'</h1>'+(q.mix?'<div class="anagram">'+esc(q.mix)+'</div><p class="hint">Title word lengths: '+esc(q.hint)+'</p>':'')+'<p class="paper-prompt">'+(s.closed?'⌛ Time is up. Answers are closed.':'📱 Type and submit your answer on your phone')+'</p>';
+ const text=review?'<div class="answer-badge">✓ Correct answer · 1 point</div><div class="festive-reveal" style="color:#ffe59b;font-weight:800;font-size:clamp(1.15rem,2.3vw,1.8rem);margin:0.45em 0">🎄 Merry Christmas! 🎄</div><p class="answer-question">'+esc(q.mix?q.q+' '+q.mix:q.q)+'</p><h1 class="answer-title">'+esc(s.answer.text)+'</h1>'+(s.answer.why?'<p class="explanation">'+esc(s.answer.why)+'</p>':'')+answerSources(s.answer):'<h1 class="question">'+esc(q.q)+'</h1>'+(q.mix?'<div class="anagram">'+esc(q.mix)+'</div>':'')+'<p class="paper-prompt">'+(s.closed?'⌛ Time is up. Answers are closed.':'📱 Type and submit your answer on your phone')+'</p>';
  return headerProgress(s)+'<section class="stage live-stage '+(q.img?'photo-stage':'')+'" style="--accent:'+r.color+'"><div class="question-content">'+context+text+'</div>'+(q.img?'<figure class="photo-frame"><img alt="'+(review?esc(s.answer.text):'Celebrity photograph for question '+(s.index+1))+'" src="'+esc(q.img)+'"></figure>':'')+'</section>';
 }
 function answerSources(a){const c=a.credit;return a.source||c?'<div class="source">'+(a.source?'<a href="'+esc(a.source)+'" target="_blank" rel="noopener noreferrer">'+esc(a.sourceTitle)+'</a>':'')+(c?(a.source?' · ':'')+'Photo: <a href="'+esc(c.page)+'" target="_blank" rel="noopener noreferrer">'+esc(c.artist)+'</a> · <a href="'+esc(c.url)+'" target="_blank" rel="noopener noreferrer">'+esc(c.license)+'</a>':'')+'</div>':''}
@@ -301,7 +300,7 @@ function renderPlayer(s){
   content+=leaderboard(s);if(s.phase==='leaderboard')content+='<div class="player-panel">Waiting for the quizmaster to start the next round…</div>';else content+='<p class="paper-prompt">🎉 Your final score: '+s.you.score+' / '+s.total+'</p>';
  }else{
   const q=s.question,r=s.rounds[q.r],review=s.phase==='review';
-  content+=headerProgress(s)+'<section class="stage player-stage" style="--accent:'+r.color+'"><div class="round-label">'+r.icon+' '+esc(r.name)+'</div><div class="question-no">Question '+(s.index+1)+' of '+s.total+'</div><h1 class="question">'+esc(q.q)+'</h1>'+(q.img?'<img class="player-photo" src="'+esc(q.img)+'" alt="'+(review?esc(s.answer.text):'Mystery celebrity')+'">':'')+(q.mix?'<div class="anagram">'+esc(q.mix)+'</div><p class="hint">Title word lengths: '+esc(q.hint)+'</p>':'');
+  content+=headerProgress(s)+'<section class="stage player-stage" style="--accent:'+r.color+'"><div class="round-label">'+r.icon+' '+esc(r.name)+'</div><div class="question-no">Question '+(s.index+1)+' of '+s.total+'</div><h1 class="question">'+esc(q.q)+'</h1>'+(q.img?'<img class="player-photo" src="'+esc(q.img)+'" alt="'+(review?esc(s.answer.text):'Mystery celebrity')+'">':'')+(q.mix?'<div class="anagram">'+esc(q.mix)+'</div>':'');
   if(review){
     content+='<div class="answer-badge">Correct answer</div><h2 class="answer-title">'+esc(s.answer.text)+'</h2>'+(s.answer.why?'<p class="explanation">'+esc(s.answer.why)+'</p>':'')+answerSources(s.answer)+(s.ownAnswer?'<div class="result-box '+(s.ownAnswer.points?'correct':'incorrect')+'"><strong>'+(s.ownAnswer.points?'✓ Correct! +1 point':'0 points · Quizmaster can review spelling')+'</strong><p>Your answer: '+esc(s.ownAnswer.text)+'</p></div>':'<div class="result-box">No answer submitted. 0 points.</div>')+'<p class="paper-prompt">Waiting for the next question…</p>'
   }else if(s.ownAnswer){
