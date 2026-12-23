@@ -14,12 +14,13 @@ const playerKey=c=>'hf-live-player-'+c;
 const hostKey='hf-live-host-v1';
 // Narration stays on the authenticated quizmaster tab, not phones or projector tabs.
 const speech=role==='host'&&typeof window.SpeechSynthesisUtterance==='function'&&window.speechSynthesis?window.speechSynthesis:null;
+const canNarrate=role==='host'&&(speech||typeof Audio==='function');
 const narrationKey='hf-live-host-read-aloud';
-let readAloud=getStored(narrationKey)?.enabled!==false, lastNarratedQuestion='', speechGeneration=0, activeSpeech=null;
+let readAloud=getStored(narrationKey)?.enabled!==false, lastNarratedQuestion='', speechGeneration=0, activeSpeech=null, activeAudio=null;
 function stopNarration(){
- if(!speech)return;
  speechGeneration++;activeSpeech=null;
- try{speech.cancel()}catch{}
+ try{speech?.cancel()}catch{}
+ if(activeAudio){try{activeAudio.pause();activeAudio.removeAttribute('src')}catch{}activeAudio=null}
 }
 function narrationText(s){
  const q=s.question;
@@ -33,10 +34,23 @@ function narrationText(s){
  }
  return text;
 }
+async function recordedVoice(index,generation){
+ if(typeof Audio!=='function'||generation!==speechGeneration)return;
+ try{
+  const data=await request('/api/host/voice',{code,index},true);
+  if(generation!==speechGeneration)return;
+  const a=new Audio('data:audio/mpeg;base64,'+data.audio);activeAudio=a;
+  a.onended=()=>{if(generation===speechGeneration)activeAudio=null};
+  await a.play();
+  if(generation===speechGeneration)toast('Playing recorded quiz narration.');
+ }catch(e){if(generation===speechGeneration)toast('Voice playback could not start. Use Read again or check your device audio settings.')}
+}
 function speakHost(text){
- if(!speech||!text)return;
+ if(!canNarrate||!text)return;
  stopNarration();
- const generation=speechGeneration;
+ const generation=speechGeneration,index=state?.phase==='question'?state.index:-1;
+ const fallback=()=>{if(generation===speechGeneration)recordedVoice(index,generation)};
+ if(!speech||!speech.getVoices().length){fallback();return}
  try{
   const utterance=new window.SpeechSynthesisUtterance(text);
   utterance.lang='en-GB';utterance.rate=0.93;utterance.pitch=1;utterance.volume=1;
@@ -48,13 +62,13 @@ function speakHost(text){
   utterance.onerror=e=>{
    if(generation!==speechGeneration)return;
    activeSpeech=null;
-   if(e.error!=='interrupted'&&e.error!=='canceled')toast('Voice playback could not start. Try Read again or Test voice on the host device.');
+   if(e.error!=='interrupted'&&e.error!=='canceled')fallback();
   };
   speech.speak(utterance);
- }catch{toast('Voice playback is unavailable. Check your browser or device sound settings.')}
+ }catch{fallback()}
 }
 function syncNarration(s){
- if(role!=='host'||!speech)return;
+ if(role!=='host'||!canNarrate)return;
  if(s.phase!=='question'){
   if(lastNarratedQuestion){lastNarratedQuestion='';stopNarration()}
   return;
@@ -65,11 +79,11 @@ function syncNarration(s){
  if(readAloud&&!s.closed)speakHost(narrationText(s));
 }
 function voiceControls(s){
- if(!speech)return '<span class="room-tag" title="Your browser does not offer text-to-speech.">Read aloud unavailable</span>';
+ if(!canNarrate)return '<span class="room-tag" title="Your browser does not offer text-to-speech.">Read aloud unavailable</span>';
  return '<button id="toggle-narration" class="utility voice-toggle" aria-pressed="'+readAloud+'" title="Toggle automatic question narration">'+(readAloud?'🔊 Read aloud: On':'🔇 Read aloud: Off')+'</button><button id="repeat-narration" class="utility" title="'+(s.phase==='question'?'Read the current question again':'Check host audio before the quiz')+'">'+(s.phase==='question'?'Read again':'Test voice')+'</button>';
 }
 function wireVoiceControls(s){
- if(!speech)return;
+ if(!canNarrate)return;
  const toggle=$('toggle-narration'),repeat=$('repeat-narration');
  if(toggle)toggle.onclick=()=>{
   readAloud=!readAloud;setStored(narrationKey,{enabled:readAloud});
