@@ -5,7 +5,7 @@ const params=new URLSearchParams(location.search);
 const role=params.get('role')==='host'?'host':params.get('role')==='display'?'display':'player';
 const base=new URL('.',location.href).href;
 const API='https://zbjebldvsevgwkmysebr.supabase.co/functions/v1/hf-christmas-quiz';
-const totalRounds=4,totalQuestions=25;
+const totalRounds=5,totalQuestions=35;
 let code=(params.get('code')||'').toUpperCase(),token='',state=null,busy=false,polling=false,renderKey='',timer=null,pollTimer=null,toastTimer=null,offset=0,connectionLost=false,draft='',draftIndex=-1;
 const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const getStored=k=>{try{return JSON.parse(localStorage.getItem(k)||'null')}catch{return null}};
@@ -20,7 +20,7 @@ const narrationOwnerKey='hf-live-narration-owner-v1';
 const narratorId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Date.now()+'-'+Math.random();
 const ownerTtl=15000;
 const narrationStorage=role==='host'&&(()=>{try{localStorage.setItem(narrationOwnerKey+'-probe','1');localStorage.removeItem(narrationOwnerKey+'-probe');return true}catch{return false}})();
-let readAloud=getStored(narrationKey)?.enabled!==false, selectedVoice=getStored(narrationKey)?.voice==='standard'?'standard':'santa', lastNarratedQuestion='', speechGeneration=0, activeSpeech=null, activeAudio=null, releasePlayback=null;
+let readAloud=getStored(narrationKey)?.enabled!==false, selectedVoice=getStored(narrationKey)?.voice==='standard'?'standard':'santa', lastNarratedQuestion='', lastNarratedIntro='', speechGeneration=0, activeSpeech=null, activeAudio=null, releasePlayback=null;
 const festiveKey='hf-live-festive-sound-v1';
 const festive=role==='host'?window.HF_FESTIVE_AUDIO:null;
 let musicEnabled=getStored(festiveKey)?.music!==false,revealEnabled=getStored(festiveKey)?.reveal!==false;
@@ -116,9 +116,10 @@ function releaseNarrationOwner(){
 }
 function narrationCurrent(generation){return generation===speechGeneration&&ownsNarration()}
 function narrationText(s){
+ if(s.phase==='round_intro'){const r=s.rounds[s.question.r];return 'Round '+(s.question.r+1)+'. '+r.name+'. '+r.instructions+' '+r.count+' questions.'}
  const q=s.question;
  if(!q)return '';
- let text='Question '+(s.index+1)+'. '+q.q;
+ let text=s.deckVersion===2&&q.img?q.q:'Question '+(s.index+1)+'. '+q.q;
  if(q.mix){
   // Read each scrambled letter, preserving the groups shown on screen.
   const groups=q.mix.trim().split(/\s+/).map(group=>Array.from(group).join(', '));
@@ -126,10 +127,10 @@ function narrationText(s){
  }
  return text;
 }
-async function recordedVoice(index,generation,voice){
+async function recordedVoice(index,generation,voice,kind='question'){
  if(typeof Audio!=='function'||!narrationCurrent(generation)){finishNarration(generation);return}
  try{
-  const data=await request('/api/host/voice',{code,index,voice},true);
+  const data=await request('/api/host/voice',{code,index,voice,kind},true);
   if(!narrationCurrent(generation)){finishNarration(generation);return}
   // Never silently substitute the previous voice if the chosen recording fails.
   if(data.voice!==voice)throw new Error('Wrong narration voice');
@@ -138,17 +139,18 @@ async function recordedVoice(index,generation,voice){
   a.onerror=()=>{if(narrationCurrent(generation)){stopNarration();toast('Voice playback could not start. Use Read again or check your device audio settings.')}};
   await a.play();
   if(narrationCurrent(generation))toast(voice==='santa'?'🎅 Santa is reading the question.':'Playing recorded quiz narration.');
- }catch(e){if(narrationCurrent(generation)){stopNarration();toast('Voice playback could not start. Use Read again or check your device audio settings.')}else finishNarration(generation)}
+ }catch(e){if(narrationCurrent(generation)){stopNarration();toast(e.message==='Device voice unavailable; select Santa for recorded audio.'?e.message:'Voice playback could not start. Use Read again or check your device audio settings.')}else finishNarration(generation)}
 }
 function speakHost(text,manual=false){
  if(!canNarrate||!text||!claimNarration(manual))return;
+ if(state?.phase==='question'&&state.question?.emoji&&selectedVoice==='santa'){toast('This is a visual round. Guess the film from the emojis on screen.');return}
  stopReveal();stopNarration();setNarrating(true);
- const generation=speechGeneration,index=state?.phase==='question'?state.index:-1,voiceChoice=selectedVoice;
+ const generation=speechGeneration,kind=state?.phase==='round_intro'?'round_intro':'question',index=['question','round_intro'].includes(state?.phase)?state.index:-1,voiceChoice=selectedVoice;
  const launch=()=>{
   if(!narrationCurrent(generation)){finishNarration(generation);return}
   // A single chosen playback path: Santa never uses browser speech.
-  if(voiceChoice==='santa'){recordedVoice(index,generation,'santa');return}
-  const fallback=()=>{if(narrationCurrent(generation))recordedVoice(index,generation,'standard');else finishNarration(generation)};
+  if(voiceChoice==='santa'){recordedVoice(index,generation,'santa',kind);return}
+  const fallback=()=>{if(narrationCurrent(generation))recordedVoice(index,generation,'standard',kind);else finishNarration(generation)};
   if(!speech||!speech.getVoices().length){fallback();return}
   try{
    const utterance=new window.SpeechSynthesisUtterance(text);
@@ -185,6 +187,13 @@ function speakHost(text,manual=false){
 function syncNarration(s){
  if(role!=='host'||!canNarrate)return;
  const key=s.code+':'+s.index;
+ if(s.phase==='round_intro'){
+  if(lastNarratedIntro===key)return;
+  lastNarratedIntro=key;lastNarratedQuestion='';stopReveal();stopNarration();
+  if(readAloud)speakHost(narrationText(s));
+  return;
+ }
+ if(lastNarratedIntro){lastNarratedIntro='';stopNarration()}
  if(s.phase!=='question'){
   if(lastNarratedQuestion){
    const revealed=s.phase==='review'&&lastNarratedQuestion===key;
@@ -195,11 +204,11 @@ function syncNarration(s){
  }
  if(lastNarratedQuestion===key)return;
  stopReveal();lastNarratedQuestion=key;
- if(readAloud&&!s.closed)speakHost(narrationText(s));
+ if(readAloud&&!s.closed&&!(s.question?.emoji&&selectedVoice==='santa'))speakHost(narrationText(s));
 }
 function voiceControls(s){
  if(!canNarrate)return '<span class="room-tag" title="Your browser does not offer text-to-speech.">Read aloud unavailable</span>';
- return '<select id="narration-voice" class="utility" aria-label="Quizmaster voice" title="Choose the quizmaster voice" style="color:inherit; background:#102c4a; max-width:160px"><option value="santa" '+(selectedVoice==='santa'?'selected':'')+'>🎅 Santa</option><option value="standard" '+(selectedVoice==='standard'?'selected':'')+'>Default voice</option></select><button id="toggle-narration" class="utility voice-toggle" aria-pressed="'+readAloud+'" title="Toggle automatic question narration">'+(readAloud?'🔊 Read aloud: On':'🔇 Read aloud: Off')+'</button><button id="repeat-narration" class="utility" title="'+(s.phase==='question'?'Read the current question again':'Check host audio before the quiz')+'">'+(s.phase==='question'?'Read again':'Test voice')+'</button>';
+ return '<select id="narration-voice" class="utility" aria-label="Quizmaster voice" title="Choose the quizmaster voice" style="color:inherit; background:#102c4a; max-width:160px"><option value="santa" '+(selectedVoice==='santa'?'selected':'')+'>🎅 Santa</option><option value="standard" '+(selectedVoice==='standard'?'selected':'')+'>Default voice</option></select><button id="toggle-narration" class="utility voice-toggle" aria-pressed="'+readAloud+'" title="Toggle automatic question narration">'+(readAloud?'🔊 Read aloud: On':'🔇 Read aloud: Off')+'</button><button id="repeat-narration" class="utility" title="'+(['question','round_intro'].includes(s.phase)?'Read the current screen again':'Check host audio before the quiz')+'">'+(['question','round_intro'].includes(s.phase)?'Read again':'Test voice')+'</button>';
 }
 function wireVoiceControls(s){
  if(!canNarrate)return;
@@ -208,18 +217,18 @@ function wireVoiceControls(s){
   selectedVoice=selector.value==='standard'?'standard':'santa';
   setStored(narrationKey,{enabled:readAloud,voice:selectedVoice});
   stopNarration();
-  if(readAloud&&state?.phase==='question'&&!state.closed)speakHost(narrationText(state),true);
+  if(readAloud&&(state?.phase==='round_intro'||state?.phase==='question'&&!state.closed))speakHost(narrationText(state),true);
  };
  if(toggle)toggle.onclick=()=>{
   readAloud=!readAloud;setStored(narrationKey,{enabled:readAloud,voice:selectedVoice});
   toggle.textContent=readAloud?'🔊 Read aloud: On':'🔇 Read aloud: Off';
   toggle.setAttribute('aria-pressed',String(readAloud));
   if(!readAloud){stopNarration();return}
-  if(state?.phase==='question'&&!state.closed)speakHost(narrationText(state),true);
+  if(state?.phase==='round_intro'||state?.phase==='question'&&!state.closed)speakHost(narrationText(state),true);
   else speakHost('Automatic question narration is on.',true);
  };
  if(repeat)repeat.onclick=()=>{
-  if(state?.phase==='question')speakHost(narrationText(state),true);
+  if(['question','round_intro'].includes(state?.phase))speakHost(narrationText(state),true);
   else speakHost('Welcome to the HF Christmas quiz. The quizmaster voice is ready.',true);
  };
 }
@@ -233,18 +242,18 @@ async function request(path,body,auth=false){const headers={};if(body!==undefine
 function qrMarkup(url){try{const qr=qrcode(0,'M');qr.addData(url);qr.make();return qr.createSvgTag({cellSize:5,margin:20,scalable:true,title:'Scan to join the HF Christmas Quiz'})}catch{return '<p>Enter the room code or use the join link.</p>'}}
 async function copyJoin(){try{await navigator.clipboard.writeText(joinUrl());toast('Join link copied')}catch{window.prompt('Copy this joining link:',joinUrl())}}
 function setFooter(left,right){footer.className='footer';footer.innerHTML='<span>'+left+'</span>'+ (right||'')}
-function resetRoom(){if(role==='host'){releaseNarrationOwner();lastNarratedQuestion=''}clearTimeout(pollTimer);state=null;token='';renderKey='';code='';draft='';draftIndex=-1}
+function resetRoom(){if(role==='host'){releaseNarrationOwner();lastNarratedQuestion='';lastNarratedIntro=''}clearTimeout(pollTimer);state=null;token='';renderKey='';code='';draft='';draftIndex=-1}
 function showError(error){const el=$('form-error');if(el)el.textContent=error;else toast(error)}
 function formPending(pending){const submit=app.querySelector('button[type=submit]');if(submit)submit.disabled=pending}
 function renderHome(){
  const isHost=role==='host',isDisplay=role==='display';
  if(isDisplay){app.innerHTML='<section class="stage finish" style="--accent:var(--gold)"><h1>Enter the quiz room</h1><p>Use the display link from the quizmaster.</p><a class="primary" href="?role=host">Quizmaster</a></section>';return}
- app.innerHTML='<section class="live-home"><div class="hero"><p class="eyebrow"><span class="line"></span> The festive live quiz</p><h1 class="hero-title">The big HF<br><em>Christmas</em><br>Quiz 2026<span style="color:var(--gold)">.</span></h1><p class="hero-desc">'+(isHost?'Create a live quiz room, display the joining QR code and guide your teams through the questions.':'Get your team name ready! Join on your phone, answer each question as it appears, and compete for the top spot.')+'</p><div class="hero-meta"><span><b>25</b> questions</span><span><b>4</b> rounds</span><span><b>1</b> point per correct answer</span></div></div><aside class="form-panel"><h2>'+(isHost?'Create a quiz room':'Join the quiz')+'</h2><p>'+(isHost?'Enter the private quizmaster access code to host a new session.':'Enter the room code shown by your quizmaster and choose your player or team name.')+'</p><form id="entry-form" class="live-form">'+(isHost?'<div class="field"><label for="password">Quizmaster access code</label><input required id="password" type="password" autocomplete="current-password" placeholder="Enter your access code"></div><div class="field"><label for="timer">Time per question</label><select id="timer"><option value="0">Quizmaster controls timing</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="45">45 seconds</option><option value="60">60 seconds</option><option value="90">90 seconds</option></select><span class="field-help">You can close answers early at any time.</span></div>':'<div class="field"><label for="room">Room code</label><input id="room" class="room-field" required maxlength="6" minlength="6" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="ABC123" value="'+esc(code)+'"></div><div class="field"><label for="name">Player or team name</label><input id="name" required maxlength="32" minlength="2" autocomplete="nickname" placeholder="e.g. The Merry Makers"></div>')+'<p class="inline-error" id="form-error" role="alert"></p><button class="primary" type="submit">'+(isHost?'Create room':'Join quiz')+'</button></form><a class="back-link" href="'+(isHost?'./':'?role=host')+'">'+(isHost?'Joining as a player?':'Hosting the quiz?')+'</a></aside></section>';
+ app.innerHTML='<section class="live-home"><div class="hero"><p class="eyebrow"><span class="line"></span> The festive live quiz</p><h1 class="hero-title">The big HF<br><em>Christmas</em><br>Quiz 2026<span style="color:var(--gold)">.</span></h1><p class="hero-desc">'+(isHost?'Create a live quiz room, display the joining QR code and guide your teams through the questions.':'Get your team name ready! Join on your phone, answer each question as it appears, and compete for the top spot.')+'</p><div class="hero-meta"><span><b>'+totalQuestions+'</b> questions</span><span><b>'+totalRounds+'</b> rounds</span><span><b>1</b> point per correct answer</span></div></div><aside class="form-panel"><h2>'+(isHost?'Create a quiz room':'Join the quiz')+'</h2><p>'+(isHost?'Enter the private quizmaster access code to host a new session.':'Enter the room code shown by your quizmaster and choose your player or team name.')+'</p><form id="entry-form" class="live-form">'+(isHost?'<div class="field"><label for="password">Quizmaster access code</label><input required id="password" type="password" autocomplete="current-password" placeholder="Enter your access code"></div><div class="field"><label for="timer">Time per question</label><select id="timer"><option value="0">Quizmaster controls timing</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="45">45 seconds</option><option value="60">60 seconds</option><option value="90">90 seconds</option></select><span class="field-help">You can close answers early at any time.</span></div>':'<div class="field"><label for="room">Room code</label><input id="room" class="room-field" required maxlength="6" minlength="6" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="ABC123" value="'+esc(code)+'"></div><div class="field"><label for="name">Player or team name</label><input id="name" required maxlength="32" minlength="2" autocomplete="nickname" placeholder="e.g. The Merry Makers"></div>')+'<p class="inline-error" id="form-error" role="alert"></p><button class="primary" type="submit">'+(isHost?'Create room':'Join quiz')+'</button></form><a class="back-link" href="'+(isHost?'./':'?role=host')+'">'+(isHost?'Joining as a player?':'Hosting the quiz?')+'</a></aside></section>';
  setFooter('HF Christmas Quiz 2026','<span>No app downloads required</span>');
  $('entry-form').onsubmit=async e=>{
   e.preventDefault();if(busy)return;busy=true;formPending(true);$('form-error').textContent='';
   try{
-    if(isHost){const data=await request('/api/host/create',{password:$('password').value,timer:Number($('timer').value)});code=data.code;token=data.token;setStored(hostKey,{code,token})}
+    if(isHost){const data=await request('/api/host/create',{password:$('password').value,timer:Number($('timer').value),deckVersion:2});code=data.code;token=data.token;setStored(hostKey,{code,token})}
     else {const entered=$('room').value.trim().toUpperCase(),name=$('name').value.trim();if(!validCode(entered))throw new Error('Enter the six-character room code shown on the screen.');const old=getStored(playerKey(entered));if(old?.token&&old.name?.toLocaleLowerCase('en-GB')===name.toLocaleLowerCase('en-GB')){code=entered;token=old.token}else{const data=await request('/api/join',{code:entered,name});code=data.code;token=data.token;setStored(playerKey(code),{code,token,name:data.name})}}
     saveLocation();state=null;renderKey='';app.innerHTML='<section class="stage waiting" style="--accent:var(--gold)"><div class="emoji">🎄</div><h1>Connecting to your room…</h1></section>';
     await refresh(true);
@@ -254,10 +263,15 @@ function renderHome(){
 function qrPanel(){return '<div class="qr-panel"><h3>Scan with your phone camera</h3><div class="qr">'+qrMarkup(joinUrl())+'</div><div class="join-address">'+esc(new URL(base).host+new URL(base).pathname)+'</div></div>'}
 function hostToolbar(s){return '<div class="host-toolbar"><div class="actions"><span class="room-tag">Room <b>'+esc(code)+'</b></span><span class="live-pill">Live session</span></div><div class="actions">'+voiceControls(s)+festiveControls()+'<button class="utility" id="copy-join">Copy join link</button><a class="utility" target="_blank" rel="noopener" href="'+esc(displayUrl())+'">Open projector</a><button class="utility" id="new-room">New room</button></div></div>'}
 function headerProgress(s){return '<div class="host-progress"><div class="status-wrap"><div class="progress-label"><strong>'+esc(s.rounds[s.question.r].short)+' · Round '+(s.question.r+1)+' of '+s.rounds.length+'</strong><span>Question '+(s.index+1)+' / '+s.total+'</span></div><div class="progress" aria-hidden="true">'+Array.from({length:s.total},(_,i)=>'<span class="'+(i<s.index?'done':i===s.index?'current':'')+'"></span>').join('')+'</div></div>'+(s.phase==='question'?'<div class="timer-chip" id="question-timer" aria-label="Time left"></div>':'')+'</div>'}
+function emojiClue(q){return q.emoji?'<div class="movie-emoji-clue" aria-label="Movie emoji clue">'+q.emoji.split(/\s+/).map(e=>'<span>'+esc(e)+'</span>').join('')+'</div>':''}
+function roundIntroStage(s){
+ const r=s.rounds[s.question.r],start=s.rounds.slice(0,s.question.r).reduce((n,x)=>n+x.count,0)+1,end=start+r.count-1;
+ return '<section class="stage round-intro-stage" style="--accent:'+r.color+'"><p class="round-label">Round '+(s.question.r+1)+' of '+s.rounds.length+'</p><div class="round-intro-icon" aria-hidden="true">'+r.icon+'</div><h1>'+esc(r.name)+'</h1><p class="round-instructions">'+esc(r.instructions||r.detail)+'</p><span class="room-tag">'+r.count+' questions · Questions '+start+'–'+end+'</span></section>';
+}
 function currentStage(s,display=false){
  const q=s.question,r=s.rounds[q.r],review=s.phase==='review';
  const context='<div class="round-label"><span aria-hidden="true">'+r.icon+'</span><span>Round '+(q.r+1)+' of '+s.rounds.length+'</span><span class="sep">·</span>'+esc(r.name)+'</div><div class="question-no">'+(review?'Answer to question ':'Question ')+(s.index+1)+' of '+s.total+'</div>';
- const text=review?'<div class="answer-badge">✓ Correct answer · 1 point</div><div class="festive-reveal" style="color:#ffe59b;font-weight:800;font-size:clamp(1.15rem,2.3vw,1.8rem);margin:0.45em 0">🎄 Merry Christmas! 🎄</div><p class="answer-question">'+esc(q.mix?q.q+' '+q.mix:q.q)+'</p><h1 class="answer-title">'+esc(s.answer.text)+'</h1>'+(s.answer.why?'<p class="explanation">'+esc(s.answer.why)+'</p>':'')+answerSources(s.answer):'<h1 class="question">'+esc(q.q)+'</h1>'+(q.mix?'<div class="anagram">'+esc(q.mix)+'</div>':'')+'<p class="paper-prompt">'+(s.closed?'⌛ Time is up. Answers are closed.':'📱 Type and submit your answer on your phone')+'</p>';
+ const text=review?'<div class="answer-badge">✓ Correct answer · 1 point</div><div class="festive-reveal" style="color:#ffe59b;font-weight:800;font-size:clamp(1.15rem,2.3vw,1.8rem);margin:0.45em 0">🎄 Merry Christmas! 🎄</div><p class="answer-question">'+esc(q.mix?q.q+' '+q.mix:q.q)+'</p>'+emojiClue(q)+'<h1 class="answer-title">'+esc(s.answer.text)+'</h1>'+(s.answer.why?'<p class="explanation">'+esc(s.answer.why)+'</p>':'')+answerSources(s.answer):'<h1 class="question">'+esc(q.q)+'</h1>'+(q.mix?'<div class="anagram">'+esc(q.mix)+'</div>':'')+emojiClue(q)+'<p class="paper-prompt">'+(s.closed?'⌛ Time is up. Answers are closed.':'📱 Type and submit your answer on your phone')+'</p>';
  return headerProgress(s)+'<section class="stage live-stage '+(q.img?'photo-stage':'')+'" style="--accent:'+r.color+'"><div class="question-content">'+context+text+'</div>'+(q.img?'<figure class="photo-frame"><img alt="'+(review?esc(s.answer.text):'Celebrity photograph for question '+(s.index+1))+'" src="'+esc(q.img)+'"></figure>':'')+'</section>';
 }
 function answerSources(a){const c=a.credit;return a.source||c?'<div class="source">'+(a.source?'<a href="'+esc(a.source)+'" target="_blank" rel="noopener noreferrer">'+esc(a.sourceTitle)+'</a>':'')+(c?(a.source?' · ':'')+'Photo: <a href="'+esc(c.page)+'" target="_blank" rel="noopener noreferrer">'+esc(c.artist)+'</a> · <a href="'+esc(c.url)+'" target="_blank" rel="noopener noreferrer">'+esc(c.license)+'</a>':'')+'</div>':''}
@@ -273,6 +287,7 @@ function leaderboard(s){const finished=s.phase==='finished',r=s.rounds[s.questio
 function renderHost(s){
  let body=hostToolbar(s),action='',hint='';
  if(s.phase==='lobby'){body+=lobby(s);action='Start quiz';hint='Ready when everyone has joined.'}
+ else if(s.phase==='round_intro'){body+=roundIntroStage(s);action='Start round';hint='The timer starts when you show the first question.'}
  else if(s.phase==='question'){body+=currentStage(s);body+='<div class="player-panel answer-summary"><h2><b>'+s.submitted+'</b> / '+s.count+' answers received</h2><span class="hint">'+(s.closed?'Time is up':'Players submit once per question')+'</span></div>';action='Close & reveal answer';hint='Close submissions to reveal the correct answer.'}
  else if(s.phase==='review'){body+=currentStage(s)+reviewTable(s);action=s.index===s.total-1?'Show final results':s.index+1===s.rounds.slice(0,s.question.r+1).reduce((n,r)=>n+r.count,0)?'Show round leaderboard':'Next question';hint='Adjust any spelling variations before continuing.'}
  else{body+=leaderboard(s);if(s.phase==='leaderboard'){action='Start next round';hint='Give everyone a breather, then continue.'}else hint='Your quiz is complete. Thanks for playing!'}
@@ -287,7 +302,7 @@ function renderHost(s){
  setFooter('Quizmaster · Answers protected','<span id="connection" class="connection"></span>');
 }
 function renderDisplay(s){
- app.innerHTML='<div class="host-toolbar"><span class="room-tag">Room <b>'+esc(code)+'</b></span><span class="live-pill">Live quiz</span></div>'+(s.phase==='lobby'?lobby(s):s.phase==='leaderboard'||s.phase==='finished'?leaderboard(s):currentStage(s,true)+(s.phase==='question'?'<div class="player-panel answer-summary"><h2><b>'+s.submitted+'</b> / '+s.count+' answers received</h2><span class="hint">'+(s.closed?'Time is up':'Waiting for submissions')+'</span></div>':''));
+ app.innerHTML='<div class="host-toolbar"><span class="room-tag">Room <b>'+esc(code)+'</b></span><span class="live-pill">Live quiz</span></div>'+(s.phase==='lobby'?lobby(s):s.phase==='round_intro'?roundIntroStage(s):s.phase==='leaderboard'||s.phase==='finished'?leaderboard(s):currentStage(s,true)+(s.phase==='question'?'<div class="player-panel answer-summary"><h2><b>'+s.submitted+'</b> / '+s.count+' answers received</h2><span class="hint">'+(s.closed?'Time is up':'Waiting for submissions')+'</span></div>':''));
  setFooter('HF Christmas Quiz 2026','<span id="connection" class="connection"></span>');
 }
 function playerHeader(s){return '<div class="player-head"><span class="your-name">'+esc(s.you.name)+'</span><span class="room-tag">Room <b>'+esc(code)+'</b></span><span class="score-chip">Score <b>'+s.you.score+'</b></span></div>'}
@@ -296,11 +311,13 @@ function renderPlayer(s){
  let content=playerHeader(s);
  if(s.phase==='lobby'){
   content+='<section class="stage waiting" style="--accent:var(--gold)"><span class="emoji">🎄</span><p class="eyebrow">You’re in!</p><h1>Welcome, '+esc(s.you.name)+'!</h1><p>You’ll see the first question when your quizmaster starts the game.</p><span class="room-tag">'+s.count+' '+(s.count===1?'player':'players')+' joined</span></section>';
+ }else if(s.phase==='round_intro'){
+  content+=roundIntroStage(s)+'<p class="paper-prompt">Waiting for the quizmaster to start the round…</p>';
  }else if(s.phase==='leaderboard'||s.phase==='finished'){
   content+=leaderboard(s);if(s.phase==='leaderboard')content+='<div class="player-panel">Waiting for the quizmaster to start the next round…</div>';else content+='<p class="paper-prompt">🎉 Your final score: '+s.you.score+' / '+s.total+'</p>';
  }else{
   const q=s.question,r=s.rounds[q.r],review=s.phase==='review';
-  content+=headerProgress(s)+'<section class="stage player-stage" style="--accent:'+r.color+'"><div class="round-label">'+r.icon+' '+esc(r.name)+'</div><div class="question-no">Question '+(s.index+1)+' of '+s.total+'</div><h1 class="question">'+esc(q.q)+'</h1>'+(q.img?'<img class="player-photo" src="'+esc(q.img)+'" alt="'+(review?esc(s.answer.text):'Mystery celebrity')+'">':'')+(q.mix?'<div class="anagram">'+esc(q.mix)+'</div>':'');
+  content+=headerProgress(s)+'<section class="stage player-stage" style="--accent:'+r.color+'"><div class="round-label">'+r.icon+' '+esc(r.name)+'</div><div class="question-no">Question '+(s.index+1)+' of '+s.total+'</div><h1 class="question">'+esc(q.q)+'</h1>'+(q.img?'<img class="player-photo" src="'+esc(q.img)+'" alt="'+(review?esc(s.answer.text):'Mystery celebrity')+'">':'')+(q.mix?'<div class="anagram">'+esc(q.mix)+'</div>':'')+emojiClue(q);
   if(review){
     content+='<div class="answer-badge">Correct answer</div><h2 class="answer-title">'+esc(s.answer.text)+'</h2>'+(s.answer.why?'<p class="explanation">'+esc(s.answer.why)+'</p>':'')+answerSources(s.answer)+(s.ownAnswer?'<div class="result-box '+(s.ownAnswer.points?'correct':'incorrect')+'"><strong>'+(s.ownAnswer.points?'✓ Correct! +1 point':'0 points · Quizmaster can review spelling')+'</strong><p>Your answer: '+esc(s.ownAnswer.text)+'</p></div>':'<div class="result-box">No answer submitted. 0 points.</div>')+'<p class="paper-prompt">Waiting for the next question…</p>'
   }else if(s.ownAnswer){
