@@ -16,12 +16,39 @@ const hostKey='hf-live-host-v1';
 const speech=role==='host'&&typeof window.SpeechSynthesisUtterance==='function'&&window.speechSynthesis?window.speechSynthesis:null;
 const canNarrate=role==='host'&&(speech||typeof Audio==='function');
 const narrationKey='hf-live-host-read-aloud';
-let readAloud=getStored(narrationKey)?.enabled!==false, selectedVoice=getStored(narrationKey)?.voice==='standard'?'standard':'santa', lastNarratedQuestion='', speechGeneration=0, activeSpeech=null, activeAudio=null;
-function stopNarration(){
- speechGeneration++;activeSpeech=null;
- try{speech?.cancel()}catch{}
- if(activeAudio){try{activeAudio.pause();activeAudio.removeAttribute('src')}catch{}activeAudio=null}
+const narrationOwnerKey='hf-live-narration-owner-v1';
+const narratorId=typeof crypto.randomUUID==='function'?crypto.randomUUID():Date.now()+'-'+Math.random();
+const ownerTtl=15000;
+const narrationStorage=role==='host'&&(()=>{try{localStorage.setItem(narrationOwnerKey+'-probe','1');localStorage.removeItem(narrationOwnerKey+'-probe');return true}catch{return false}})();
+let readAloud=getStored(narrationKey)?.enabled!==false, selectedVoice=getStored(narrationKey)?.voice==='standard'?'standard':'santa', lastNarratedQuestion='', speechGeneration=0, activeSpeech=null, activeAudio=null, releasePlayback=null;
+function ownsNarration(){return !document.hidden&&(!narrationStorage||getStored(narrationOwnerKey)?.id===narratorId)}
+function claimNarration(manual=false){
+ if(!canNarrate||document.hidden)return false;
+ if(!narrationStorage)return true;
+ const owner=getStored(narrationOwnerKey);
+ if(!manual&&owner?.id!==narratorId&&owner?.until>Date.now())return false;
+ setStored(narrationOwnerKey,{id:narratorId,until:Date.now()+ownerTtl});
+ return ownsNarration();
 }
+function finishNarration(generation){
+ if(generation!==speechGeneration)return;
+ activeSpeech=null;activeAudio=null;
+ const release=releasePlayback;releasePlayback=null;release?.();
+}
+function stopNarration(){
+ speechGeneration++;
+ const utterance=activeSpeech;activeSpeech=null;
+ if(utterance){utterance.onend=null;utterance.onerror=null}
+ try{speech?.cancel()}catch{}
+ const audio=activeAudio;activeAudio=null;
+ if(audio){audio.onended=null;audio.onerror=null;try{audio.pause();audio.removeAttribute('src');audio.load()}catch{}}
+ const release=releasePlayback;releasePlayback=null;release?.();
+}
+function releaseNarrationOwner(){
+ stopNarration();
+ if(narrationStorage&&getStored(narrationOwnerKey)?.id===narratorId)setStored(narrationOwnerKey,null);
+}
+function narrationCurrent(generation){return generation===speechGeneration&&ownsNarration()}
 function narrationText(s){
  const q=s.question;
  if(!q)return '';
@@ -34,39 +61,61 @@ function narrationText(s){
  }
  return text;
 }
-async function recordedVoice(index,generation,voice='standard'){
- if(typeof Audio!=='function'||generation!==speechGeneration)return;
+async function recordedVoice(index,generation,voice){
+ if(typeof Audio!=='function'||!narrationCurrent(generation)){finishNarration(generation);return}
  try{
   const data=await request('/api/host/voice',{code,index,voice},true);
-  if(generation!==speechGeneration)return;
+  if(!narrationCurrent(generation)){finishNarration(generation);return}
+  // Never silently substitute the previous voice if the chosen recording fails.
+  if(data.voice!==voice)throw new Error('Wrong narration voice');
   const a=new Audio('data:audio/mpeg;base64,'+data.audio);activeAudio=a;
-  a.onended=()=>{if(generation===speechGeneration)activeAudio=null};
+  a.onended=()=>finishNarration(generation);
+  a.onerror=()=>{if(narrationCurrent(generation)){stopNarration();toast('Voice playback could not start. Use Read again or check your device audio settings.')}};
   await a.play();
-  if(generation===speechGeneration)toast(data.voice==='santa'?'🎅 Santa is reading the question.':'Playing recorded quiz narration.');
- }catch(e){if(generation===speechGeneration)toast('Voice playback could not start. Use Read again or check your device audio settings.')}
+  if(narrationCurrent(generation))toast(voice==='santa'?'🎅 Santa is reading the question.':'Playing recorded quiz narration.');
+ }catch(e){if(narrationCurrent(generation)){stopNarration();toast('Voice playback could not start. Use Read again or check your device audio settings.')}else finishNarration(generation)}
 }
-function speakHost(text){
- if(!canNarrate||!text)return;
+function speakHost(text,manual=false){
+ if(!canNarrate||!text||!claimNarration(manual))return;
  stopNarration();
- const generation=speechGeneration,index=state?.phase==='question'?state.index:-1;
- if(selectedVoice==='santa'&&typeof Audio==='function'){recordedVoice(index,generation,'santa');return}
- const fallback=()=>{if(generation===speechGeneration)recordedVoice(index,generation,'standard')};
- if(!speech||!speech.getVoices().length){fallback();return}
- try{
-  const utterance=new window.SpeechSynthesisUtterance(text);
-  utterance.lang='en-GB';utterance.rate=0.93;utterance.pitch=1;utterance.volume=1;
-  const voices=speech.getVoices();
-  const voice=voices.find(v=>v.lang.toLowerCase()==='en-gb'&&v.localService)||voices.find(v=>v.lang.toLowerCase()==='en-gb')||voices.find(v=>v.lang.toLowerCase().startsWith('en-'));
-  if(voice){utterance.voice=voice;utterance.lang=voice.lang}
-  activeSpeech=utterance;
-  utterance.onend=()=>{if(generation===speechGeneration)activeSpeech=null};
-  utterance.onerror=e=>{
-   if(generation!==speechGeneration)return;
-   activeSpeech=null;
-   if(e.error!=='interrupted'&&e.error!=='canceled')fallback();
-  };
-  speech.speak(utterance);
- }catch{fallback()}
+ const generation=speechGeneration,index=state?.phase==='question'?state.index:-1,voiceChoice=selectedVoice;
+ const launch=()=>{
+  if(!narrationCurrent(generation)){finishNarration(generation);return}
+  // A single chosen playback path: Santa never uses browser speech.
+  if(voiceChoice==='santa'){recordedVoice(index,generation,'santa');return}
+  const fallback=()=>{if(narrationCurrent(generation))recordedVoice(index,generation,'standard');else finishNarration(generation)};
+  if(!speech||!speech.getVoices().length){fallback();return}
+  try{
+   const utterance=new window.SpeechSynthesisUtterance(text);
+   utterance.lang='en-GB';utterance.rate=0.93;utterance.pitch=1;utterance.volume=1;
+   const voices=speech.getVoices();
+   const voice=voices.find(v=>v.lang.toLowerCase()==='en-gb'&&v.localService)||voices.find(v=>v.lang.toLowerCase()==='en-gb')||voices.find(v=>v.lang.toLowerCase().startsWith('en-'));
+   if(voice){utterance.voice=voice;utterance.lang=voice.lang}
+   activeSpeech=utterance;
+   utterance.onend=()=>finishNarration(generation);
+   utterance.onerror=e=>{
+    if(!narrationCurrent(generation)){finishNarration(generation);return}
+    activeSpeech=null;
+    if(e.error==='interrupted'||e.error==='canceled'){finishNarration(generation);return}
+    // Cancel failed browser speech before trying its recorded fallback.
+    utterance.onend=null;utterance.onerror=null;
+    try{speech.cancel()}catch{}
+    fallback();
+   };
+   speech.speak(utterance);
+  }catch{
+   try{speech?.cancel()}catch{}
+   activeSpeech=null;fallback();
+  }
+ };
+ // Native origin-wide lock prevents even simultaneous starts in two visible windows.
+ // The ownership lease also protects browsers without Web Locks.
+ if(navigator.locks?.request){
+  navigator.locks.request('hf-quiz-exclusive-narration',async()=>{
+   if(!narrationCurrent(generation))return;
+   await new Promise(resolve=>{releasePlayback=resolve;launch()});
+  }).catch(()=>{if(narrationCurrent(generation)){stopNarration();toast('Voice playback could not start. Use Read again.')}});
+ }else launch();
 }
 function syncNarration(s){
  if(role!=='host'||!canNarrate)return;
@@ -90,19 +139,19 @@ function wireVoiceControls(s){
   selectedVoice=selector.value==='standard'?'standard':'santa';
   setStored(narrationKey,{enabled:readAloud,voice:selectedVoice});
   stopNarration();
-  if(readAloud&&state?.phase==='question'&&!state.closed)speakHost(narrationText(state));
+  if(readAloud&&state?.phase==='question'&&!state.closed)speakHost(narrationText(state),true);
  };
  if(toggle)toggle.onclick=()=>{
   readAloud=!readAloud;setStored(narrationKey,{enabled:readAloud,voice:selectedVoice});
   toggle.textContent=readAloud?'🔊 Read aloud: On':'🔇 Read aloud: Off';
   toggle.setAttribute('aria-pressed',String(readAloud));
   if(!readAloud){stopNarration();return}
-  if(state?.phase==='question'&&!state.closed)speakHost(narrationText(state));
-  else speakHost('Automatic question narration is on.');
+  if(state?.phase==='question'&&!state.closed)speakHost(narrationText(state),true);
+  else speakHost('Automatic question narration is on.',true);
  };
  if(repeat)repeat.onclick=()=>{
-  if(state?.phase==='question')speakHost(narrationText(state));
-  else speakHost('Welcome to the HF Christmas quiz. The quizmaster voice is ready.');
+  if(state?.phase==='question')speakHost(narrationText(state),true);
+  else speakHost('Welcome to the HF Christmas quiz. The quizmaster voice is ready.',true);
  };
 }
 
@@ -115,7 +164,7 @@ async function request(path,body,auth=false){const headers={};if(body!==undefine
 function qrMarkup(url){try{const qr=qrcode(0,'M');qr.addData(url);qr.make();return qr.createSvgTag({cellSize:5,margin:20,scalable:true,title:'Scan to join the HF Christmas Quiz'})}catch{return '<p>Enter the room code or use the join link.</p>'}}
 async function copyJoin(){try{await navigator.clipboard.writeText(joinUrl());toast('Join link copied')}catch{window.prompt('Copy this joining link:',joinUrl())}}
 function setFooter(left,right){footer.className='footer';footer.innerHTML='<span>'+left+'</span>'+ (right||'')}
-function resetRoom(){if(role==='host'){stopNarration();lastNarratedQuestion=''}clearTimeout(pollTimer);state=null;token='';renderKey='';code='';draft='';draftIndex=-1}
+function resetRoom(){if(role==='host'){releaseNarrationOwner();lastNarratedQuestion=''}clearTimeout(pollTimer);state=null;token='';renderKey='';code='';draft='';draftIndex=-1}
 function showError(error){const el=$('form-error');if(el)el.textContent=error;else toast(error)}
 function formPending(pending){const submit=app.querySelector('button[type=submit]');if(submit)submit.disabled=pending}
 function renderHome(){
@@ -236,5 +285,25 @@ if(role==='player'&&validCode(code)){const saved=getStored(playerKey(code));if(s
 if(role==='display'&&!validCode(code))code='';
 if(code&&(role==='display'||token)){app.innerHTML='<section class="stage waiting" style="--accent:var(--gold)"><h1>Connecting to your room…</h1></section>';refresh(true).then(startPolling)}else renderHome();
 timer=setInterval(updateTimer,250);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
-if(role==='host')window.addEventListener('pagehide',stopNarration);
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){if(role==='host')releaseNarrationOwner()}
+ else refresh();
+});
+if(role==='host'){
+ window.addEventListener('pagehide',releaseNarrationOwner);
+ window.addEventListener('storage',e=>{
+  if(e.key===narrationOwnerKey&&getStored(narrationOwnerKey)?.id!==narratorId)stopNarration();
+  if(e.key===narrationKey){
+   const settings=getStored(narrationKey);
+   const nextVoice=settings?.voice==='standard'?'standard':'santa',nextEnabled=settings?.enabled!==false;
+   if(selectedVoice!==nextVoice||readAloud!==nextEnabled)stopNarration();
+   selectedVoice=nextVoice;readAloud=nextEnabled;
+   const selector=$('narration-voice'),toggle=$('toggle-narration');
+   if(selector)selector.value=selectedVoice;
+   if(toggle){toggle.textContent=readAloud?'🔊 Read aloud: On':'🔇 Read aloud: Off';toggle.setAttribute('aria-pressed',String(readAloud))}
+  }
+ });
+ setInterval(()=>{
+  if(narrationStorage&&ownsNarration())setStored(narrationOwnerKey,{id:narratorId,until:Date.now()+ownerTtl});
+ },5000);
+}
