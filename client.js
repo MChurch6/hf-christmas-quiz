@@ -16,7 +16,7 @@ const hostKey='hf-live-host-v1';
 const speech=role==='host'&&typeof window.SpeechSynthesisUtterance==='function'&&window.speechSynthesis?window.speechSynthesis:null;
 const canNarrate=role==='host'&&(speech||typeof Audio==='function');
 const narrationKey='hf-live-host-read-aloud';
-let readAloud=getStored(narrationKey)?.enabled!==false, lastNarratedQuestion='', speechGeneration=0, activeSpeech=null, activeAudio=null;
+let readAloud=getStored(narrationKey)?.enabled!==false, selectedVoice=getStored(narrationKey)?.voice==='standard'?'standard':'santa', lastNarratedQuestion='', speechGeneration=0, activeSpeech=null, activeAudio=null;
 function stopNarration(){
  speechGeneration++;activeSpeech=null;
  try{speech?.cancel()}catch{}
@@ -34,22 +34,23 @@ function narrationText(s){
  }
  return text;
 }
-async function recordedVoice(index,generation){
+async function recordedVoice(index,generation,voice='standard'){
  if(typeof Audio!=='function'||generation!==speechGeneration)return;
  try{
-  const data=await request('/api/host/voice',{code,index},true);
+  const data=await request('/api/host/voice',{code,index,voice},true);
   if(generation!==speechGeneration)return;
   const a=new Audio('data:audio/mpeg;base64,'+data.audio);activeAudio=a;
   a.onended=()=>{if(generation===speechGeneration)activeAudio=null};
   await a.play();
-  if(generation===speechGeneration)toast('Playing recorded quiz narration.');
+  if(generation===speechGeneration)toast(data.voice==='santa'?'🎅 Santa is reading the question.':'Playing recorded quiz narration.');
  }catch(e){if(generation===speechGeneration)toast('Voice playback could not start. Use Read again or check your device audio settings.')}
 }
 function speakHost(text){
  if(!canNarrate||!text)return;
  stopNarration();
  const generation=speechGeneration,index=state?.phase==='question'?state.index:-1;
- const fallback=()=>{if(generation===speechGeneration)recordedVoice(index,generation)};
+ if(selectedVoice==='santa'&&typeof Audio==='function'){recordedVoice(index,generation,'santa');return}
+ const fallback=()=>{if(generation===speechGeneration)recordedVoice(index,generation,'standard')};
  if(!speech||!speech.getVoices().length){fallback();return}
  try{
   const utterance=new window.SpeechSynthesisUtterance(text);
@@ -80,13 +81,19 @@ function syncNarration(s){
 }
 function voiceControls(s){
  if(!canNarrate)return '<span class="room-tag" title="Your browser does not offer text-to-speech.">Read aloud unavailable</span>';
- return '<button id="toggle-narration" class="utility voice-toggle" aria-pressed="'+readAloud+'" title="Toggle automatic question narration">'+(readAloud?'🔊 Read aloud: On':'🔇 Read aloud: Off')+'</button><button id="repeat-narration" class="utility" title="'+(s.phase==='question'?'Read the current question again':'Check host audio before the quiz')+'">'+(s.phase==='question'?'Read again':'Test voice')+'</button>';
+ return '<select id="narration-voice" class="utility" aria-label="Quizmaster voice" title="Choose the quizmaster voice" style="color:inherit; background:#102c4a; max-width:160px"><option value="santa" '+(selectedVoice==='santa'?'selected':'')+'>🎅 Santa</option><option value="standard" '+(selectedVoice==='standard'?'selected':'')+'>Default voice</option></select><button id="toggle-narration" class="utility voice-toggle" aria-pressed="'+readAloud+'" title="Toggle automatic question narration">'+(readAloud?'🔊 Read aloud: On':'🔇 Read aloud: Off')+'</button><button id="repeat-narration" class="utility" title="'+(s.phase==='question'?'Read the current question again':'Check host audio before the quiz')+'">'+(s.phase==='question'?'Read again':'Test voice')+'</button>';
 }
 function wireVoiceControls(s){
  if(!canNarrate)return;
- const toggle=$('toggle-narration'),repeat=$('repeat-narration');
+ const toggle=$('toggle-narration'),repeat=$('repeat-narration'),selector=$('narration-voice');
+ if(selector)selector.onchange=()=>{
+  selectedVoice=selector.value==='standard'?'standard':'santa';
+  setStored(narrationKey,{enabled:readAloud,voice:selectedVoice});
+  stopNarration();
+  if(readAloud&&state?.phase==='question'&&!state.closed)speakHost(narrationText(state));
+ };
  if(toggle)toggle.onclick=()=>{
-  readAloud=!readAloud;setStored(narrationKey,{enabled:readAloud});
+  readAloud=!readAloud;setStored(narrationKey,{enabled:readAloud,voice:selectedVoice});
   toggle.textContent=readAloud?'🔊 Read aloud: On':'🔇 Read aloud: Off';
   toggle.setAttribute('aria-pressed',String(readAloud));
   if(!readAloud){stopNarration();return}
